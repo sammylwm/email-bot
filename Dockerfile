@@ -17,9 +17,11 @@ WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY --from=builder /app/.venv /app/.venv
 
+COPY alembic.ini ./
+COPY alembic/ alembic/
 COPY entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 ENTRYPOINT ["sh", "./entrypoint.sh"]
 
 USER 10001:10001
-CMD ["uv", "run", "email-bot"]
+CMD ["email-bot"]

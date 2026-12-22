@@ -3,7 +3,7 @@
 set -e
 
 echo "Apply alembic migrations"
-alembic -c /app/apps/backend/alembic.ini upgrade head
+alembic -c /app/alembic.ini upgrade head
 echo "Successfully applied migrations."
 
 exec "$@"

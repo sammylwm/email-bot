@@ -49,3 +49,34 @@ class MailClientTests(IsolatedAsyncioTestCase):
                 self.assertEqual(events, [b"3 EXISTS"])
                 self.assertEqual(self.imap.idle_done.call_count, 2)
                 break
+
+    async def test_uid_search_filters_previous_uid_and_fetch_preserves_flags(
+        self,
+    ) -> None:
+        self.imap.select.return_value = Response(
+            "OK", [b"OK [UIDVALIDITY 4294967294]", b"OK [UIDNEXT 31]"]
+        )
+        self.imap.uid_search.return_value = Response("OK", [b"29 32 31"])
+        self.imap.uid.return_value = Response(
+            "OK", [b"2 FETCH (UID 31 BODY[]<0> {4}", b"body", b")"]
+        )
+        async with self.mail as mail:
+            await mail.select()
+            self.assertEqual(mail.uid_validity, 4294967294)
+            self.assertEqual(mail.uid_next, 31)
+            self.assertEqual(await mail.uids_after(30), [31, 32])
+            self.imap.uid_search.assert_awaited_once_with("UID", "31:*", charset=None)
+            self.assertEqual(await mail.fetch_message(31), b"body")
+            self.imap.uid.assert_awaited_once_with(
+                "FETCH", "31", "(BODY.PEEK[]<0.65536>)"
+            )
+
+    async def test_idle_disconnect(self) -> None:
+        idle = asyncio.get_running_loop().create_future()
+        self.imap.idle_start.return_value = idle
+        self.imap.wait_server_push.return_value = [b"BYE server shutdown"]
+        with self.assertRaises(ConnectionError):
+            async with self.mail as mail:
+                await anext(mail.listen())
+        self.assertTrue(idle.cancelled())
+        self.imap.protocol.transport.close.assert_called_once()
