@@ -3,5 +3,12 @@ services:
     build:
       context: .
     restart: unless-stopped
+    networks:
+        - postgres
     env_file:
       - ./src/bot/settings/.env
+
+networks:
+  postgres:
+    name: postgres
+    external: true

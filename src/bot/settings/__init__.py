@@ -1,1 +1,1 @@
-from bot.settings.config import Settings as Settings
+from bot.settings.config import settings as settings

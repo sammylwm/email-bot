@@ -3,6 +3,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from bot.settings.app import AppConfig
+from bot.settings.database import DatabaseConfig
 
 CURRENT_DIR = Path(__file__).resolve().parent
 
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
     )
 
     app: AppConfig = AppConfig()
+    database: DatabaseConfig = DatabaseConfig()
 
 
 settings = Settings()
