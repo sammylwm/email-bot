@@ -50,9 +50,12 @@ jobs:
 
       - name: Run bot tests
         run: |
-          docker compose run --rm --no-deps -T \
+          docker run --rm --network none \
+            --env-file "$BOT_DIR/src/bot/settings/template.env" \
+            -e APP__APP__OWNER_ID=42 \
             -v "$GITHUB_WORKSPACE/$BOT_DIR/tests:/tests:ro" \
-            --entrypoint python bot -m unittest discover -s /tests -v
+            --entrypoint python "${IMAGE_PREFIX}-bot:${IMAGE_TAG}" \
+            -m unittest discover -s /tests -v
 
       - name: Publish tested bot image to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
