@@ -1,0 +1,7 @@
+services:
+  bot:
+    build:
+      context: .
+    restart: unless-stopped
+    env_file:
+      - ./src/bot/settings/.env
