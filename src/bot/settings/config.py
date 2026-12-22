@@ -15,4 +15,7 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    app: AppConfig
+    app: AppConfig = AppConfig()
+
+
+settings = Settings()
