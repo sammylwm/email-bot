@@ -18,7 +18,14 @@ class Attachment:
 
 def read_attachments(message: MIMEPart) -> list[Attachment]:
     files = []
+    related = message.get_content_type() == "multipart/related"
     for part in message.iter_parts():
+        if (
+            related
+            and part.get_content_maintype() == "image"
+            and (part["Content-ID"] or part["Content-Location"])
+        ):
+            continue
         name = part.get_filename()
         if part.is_attachment() or (
             name

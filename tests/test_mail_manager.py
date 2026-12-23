@@ -97,6 +97,44 @@ class MailManagerTests(IsolatedAsyncioTestCase):
         self.assertEqual(second.kwargs["reply_parameters"].message_id, 123)
         self.assertEqual(self.account.last_uid, 1)
 
+    async def test_related_logos_are_skipped_but_ticket_and_photo_are_sent(
+        self,
+    ) -> None:
+        message = EmailMessage()
+        message.set_content('<img src="cid:logo">', subtype="html")
+        for cid in ("logo", "duplicate"):
+            message.add_related(
+                b"logo",
+                maintype="image",
+                subtype="png",
+                cid=f"<{cid}>",
+                disposition="attachment",
+                filename="name",
+            )
+        message.add_attachment(
+            b"ticket",
+            maintype="application",
+            subtype="pdf",
+            cid="<ticket>",
+            filename="ticket.pdf",
+        )
+        message.add_attachment(
+            b"photo",
+            maintype="image",
+            subtype="png",
+            cid="<photo>",
+            filename="photo.png",
+        )
+        self.account.uid_validity = 5
+        self.client.uids_after.return_value = [1]
+        self.client.fetch_message.return_value = message.as_bytes()
+        self.bot.send_rich_message.return_value.message_id = 123
+        await self.listener.sync(self.client, self.account)
+        self.assertEqual(
+            [call.args[1].filename for call in self.bot.send_document.await_args_list],
+            ["ticket.pdf", "photo.png"],
+        )
+
     async def test_oversized_message_does_not_send_partial_file(self) -> None:
         message = EmailMessage()
         message.set_content("Hello")
