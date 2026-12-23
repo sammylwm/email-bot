@@ -147,6 +147,26 @@ class ActionTests(IsolatedAsyncioTestCase):
             await client.move_message(123, trash=True)
         self.assertEqual(imap.uid.await_count, 3)
 
+    async def test_html_links_and_plain_urls(self) -> None:
+        message = EmailMessage()
+        message.set_content("Plain alternative")
+        message.add_alternative(
+            '<p>https://example.org</p><p>См. <a href="https://example.org/?a=1&amp;b=2"><b>Отчёт</b></a> и <a href="javascript:bad()">текст</a></p>',
+            subtype="html",
+        )
+        letter = Letter.parse(message.as_bytes())
+        self.assertEqual(letter.body, "https://example.org\n\nСм. Отчёт и текст")
+        rich, _ = render_mail(self.account.email, letter, self.ref)
+        self.assertFalse(rich.skip_entity_detection)
+        self.assertEqual(
+            rich.model_dump(mode="json")["blocks"][-1]["text"],
+            [
+                "См. ",
+                {"type": "url", "text": "Отчёт", "url": "https://example.org/?a=1&b=2"},
+                " и текст",
+            ],
+        )
+
     async def test_forwarded_letter_preview(self) -> None:
         message = EmailMessage()
         message["Subject"] = "Fwd: Calendar"

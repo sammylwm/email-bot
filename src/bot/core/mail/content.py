@@ -1,33 +1,121 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from email import policy
 from email.errors import MessageError
+from email.message import MIMEPart
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, unquote, urlsplit
 
 
+@dataclass
+class Attachment:
+    name: str
+    data: bytes = field(repr=False)
+
+
+def read_attachments(message: MIMEPart) -> list[Attachment]:
+    files = []
+    for part in message.iter_parts():
+        name = part.get_filename()
+        if part.is_attachment() or (
+            name
+            and part.get_content_disposition() != "inline"
+            and not part["Content-ID"]
+        ):
+            if part.get_content_type() == "message/rfc822":
+                nested = next(part.iter_parts(), None)
+                if nested is None:
+                    continue
+                data = nested.as_bytes(policy=policy.SMTP)
+                name = name or "message.eml"
+            else:
+                data = part.get_payload(decode=True)
+            if isinstance(data, bytes):
+                filename = clean(
+                    (name or "").replace("\\", "/").split("/")[-1]
+                ).replace("\n", "")[:255]
+                files.append(Attachment(filename or "attachment", data))
+        elif part.get_content_maintype() == "multipart":
+            files.extend(read_attachments(part))
+    return files
+
+
+@dataclass
+class Link:
+    start: int
+    end: int
+    url: str
+
+
+def web_url(value: str) -> bool:
+    if len(value) > 2048 or re.search(r"[\s\\]", value) or clean(value) != value:
+        return False
+    try:
+        url = urlsplit(value)
+        return (
+            url.scheme in {"http", "https"}
+            and bool(url.hostname)
+            and url.username is None
+            and url.port != 0
+        )
+    except ValueError:
+        return False
+
+
 class PlainText(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
+        self.urls: list[str] = []
+        self.anchor: int | None = None
         self.hidden = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"style", "script", "head"}:
             self.hidden = True
+        if self.hidden:
+            return
+        if tag == "a":
+            self.handle_endtag("a")
+            href = (dict(attrs).get("href") or "").strip()
+            if web_url(href):
+                self.urls.append(href)
+                self.parts.append("\0")
+                self.anchor = len(self.parts)
         if tag in {"br", "p", "div", "li", "tr", "h1", "h2", "h3"}:
             self.parts.append("\n" if tag == "br" else "\n\n")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in {"style", "script", "head"}:
             self.hidden = False
+        if tag == "a" and self.anchor is not None:
+            label = " ".join("".join(self.parts[self.anchor :]).split())
+            self.parts[self.anchor :] = [label or self.urls[-1], "\0"]
+            self.anchor = None
 
     def handle_data(self, data: str) -> None:
         if not self.hidden:
-            self.parts.append(data)
+            self.parts.append(data.replace("\0", ""))
+
+    def extract(self) -> tuple[str, list[Link]]:
+        self.close()
+        self.handle_endtag("a")
+        parts = normalize("".join(self.parts)).split("\0")
+        links = []
+        offset = 0
+        for index, part in enumerate(parts):
+            if index % 2:
+                links.append(Link(offset, offset + len(part), self.urls[index // 2]))
+            offset += len(part)
+        return "".join(parts), links
+
+
+def normalize(text: str) -> str:
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def clean(text: str) -> str:
@@ -127,14 +215,18 @@ class Letter:
     sent: str = ""
     forwarded: Forwarded | None = None
     body: str = ""
+    attachments: list[Attachment] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
     unsubscribe_url: str = ""
     unsubscribe_email: str = ""
 
     @classmethod
-    def parse(cls, raw: bytes) -> "Letter":
+    def parse(cls, raw: bytes, *, attachments: bool = False) -> "Letter":
         letter = cls()
         try:
             message = BytesParser(policy=policy.default).parsebytes(raw)
+            if attachments:
+                letter.attachments = read_attachments(message)
             letter.subject = (
                 clean(str(message.get("Subject", "")))[:350] or letter.subject
             )
@@ -143,16 +235,27 @@ class Letter:
             address = parseaddr(letter.sender)[1]
             if re.fullmatch(r"[^@\s]+@[^@\s]+", address):
                 letter.address = address.casefold()
-            body = message.get_body(preferencelist=("plain", "html"))
+            body = message.get_body(preferencelist=("html", "plain"))
             if body is not None:
-                text = body.get_content()
+                text = clean(body.get_content())
+                links = []
                 if body.get_content_type() == "text/html":
                     parser = PlainText()
                     parser.feed(text)
-                    text = "".join(parser.parts)
-                lines = (" ".join(line.split()) for line in clean(text).splitlines())
-                body_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+                    body_text, links = parser.extract()
+                    if not body_text:
+                        plain = message.get_body(preferencelist=("plain",))
+                        if plain is not None:
+                            body_text = normalize(clean(plain.get_content()))
+                else:
+                    body_text = normalize(text)
                 letter.forwarded, letter.body = split_forward(body_text)
+                offset = len(body_text) - len(letter.body)
+                letter.links = [
+                    Link(link.start - offset, link.end - offset, link.url)
+                    for link in links
+                    if link.start >= offset
+                ]
             letter.read_unsubscribe(str(message.get("List-Unsubscribe", "")))
         except (
             MessageError,

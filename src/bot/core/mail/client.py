@@ -6,6 +6,8 @@ from typing import Self
 
 from aioimaplib import IMAP4_SSL, STOP_WAIT_SERVER_PUSH, quoted
 
+MAX_MESSAGE_SIZE = 75 * 1024 * 1024
+
 
 class MailActionError(Exception):
     pass
@@ -110,8 +112,10 @@ class MailClient:
         uids = (int(value) for value in response.lines[0].split())
         return sorted(uid for uid in uids if uid > last_uid)
 
-    async def fetch_message(self, uid: int, *, expanded: bool = False) -> bytes | None:
-        limit = 2_097_152 if expanded else 65_536
+    async def fetch_message(
+        self, uid: int, *, expanded: bool = False, full: bool = False
+    ) -> bytes | None:
+        limit = MAX_MESSAGE_SIZE + 1 if full else (2_097_152 if expanded else 65_536)
         response = await self.client.uid("FETCH", str(uid), f"(BODY.PEEK[]<0.{limit}>)")
         if response.result != "OK":
             raise ConnectionError("Ошибка получения письма")

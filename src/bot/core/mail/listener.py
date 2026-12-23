@@ -2,15 +2,19 @@ import asyncio
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
-from aiogram.types import LinkPreviewOptions
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramEntityTooLarge,
+)
+from aiogram.types import BufferedInputFile, LinkPreviewOptions, ReplyParameters
 from aioimaplib import AioImapException
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from bot.core.mail.client import MailAuthenticationError, MailClient
+from bot.core.mail.client import MAX_MESSAGE_SIZE, MailAuthenticationError, MailClient
 from bot.core.mail.content import Letter
 from bot.core.mail.view import MailAction, render_mail
 from bot.core.models import BlockedSender, MailAccount
@@ -104,12 +108,21 @@ class MailListener:
 
     async def sync(self, client: MailClient, account: MailAccount) -> None:
         for uid in await client.uids_after(account.last_uid):
-            raw = await client.fetch_message(uid)
+            raw = await client.fetch_message(uid, full=True)
             if raw is not None:
-                await self.deliver(account, uid, Letter.parse(raw))
+                oversized = len(raw) > MAX_MESSAGE_SIZE
+                letter = await asyncio.to_thread(
+                    Letter.parse,
+                    raw[:65536] if oversized else raw,
+                    attachments=not oversized,
+                )
+                del raw
+                await self.deliver(account, uid, letter, oversized=oversized)
             await self.checkpoint(account, uid)
 
-    async def deliver(self, account: MailAccount, uid: int, letter: Letter) -> None:
+    async def deliver(
+        self, account: MailAccount, uid: int, letter: Letter, *, oversized: bool = False
+    ) -> None:
         if account.uid_validity is None:
             raise ConnectionError("Нет UIDVALIDITY")
         if letter.address:
@@ -126,9 +139,34 @@ class MailListener:
                     return
         ref = MailAction(account=account.id, validity=account.uid_validity, uid=uid)
         rich, keyboard = render_mail(account.email, letter, ref)
-        await self.bot.send_rich_message(
+        sent = await self.bot.send_rich_message(
             settings.app.owner_id, rich, reply_markup=keyboard
         )
+
+        if not oversized and not letter.attachments:
+            return
+        reply = ReplyParameters(
+            message_id=sent.message_id, allow_sending_without_reply=True
+        )
+        if oversized:
+            await self.bot.send_message(
+                settings.app.owner_id,
+                "Письмо больше 75 МиБ. Проверьте вложения в почте.",
+                reply_parameters=reply,
+            )
+        for file in letter.attachments:
+            try:
+                await self.bot.send_document(
+                    settings.app.owner_id,
+                    BufferedInputFile(file.data, filename=file.name),
+                    reply_parameters=reply,
+                )
+            except (TelegramBadRequest, TelegramEntityTooLarge):
+                await self.bot.send_message(
+                    settings.app.owner_id,
+                    f"Telegram не принял вложение «{file.name}». Откройте его в почте.",
+                    reply_parameters=reply,
+                )
 
     async def checkpoint(self, account: MailAccount, uid: int) -> None:
         async with self.session_factory.begin() as session:

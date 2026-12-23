@@ -14,10 +14,11 @@ from aiogram.types import (
     InputRichMessage,
     RichTextBold,
     RichTextUnion,
+    RichTextUrl,
 )
 from pydantic import NonNegativeInt, PositiveInt
 
-from bot.core.mail.content import Letter
+from bot.core.mail.content import Letter, Link
 
 PAGE_SIZE = 2800
 
@@ -124,6 +125,27 @@ def menu(
     ]
 
 
+def linked_text(text: str, offset: int, links: list[Link]) -> RichTextUnion:
+    parts: list[RichTextUnion] = []
+    cursor = 0
+    for link in links:
+        if link.start >= offset + len(text):
+            break
+        if link.end <= offset:
+            continue
+        start = max(link.start - offset, 0)
+        end = min(link.end - offset, len(text))
+        if cursor < start:
+            parts.append(text[cursor:start])
+        parts.append(RichTextUrl(text=text[start:end], url=link.url))
+        cursor = end
+    if not parts:
+        return text
+    if cursor < len(text):
+        parts.append(text[cursor:])
+    return parts
+
+
 def render_mail(
     inbox: str,
     letter: Letter,
@@ -134,6 +156,7 @@ def render_mail(
 ) -> tuple[InputRichMessage, InlineKeyboardMarkup | None]:
     body = letter.body or "В письме нет доступного текста."
     pages = (len(body) + PAGE_SIZE - 1) // PAGE_SIZE
+    start = 0
     if ref.page:
         start = (ref.page - 1) * PAGE_SIZE
         text = body[start : start + PAGE_SIZE]
@@ -143,11 +166,14 @@ def render_mail(
         text = body
 
     blocks = headers(inbox, letter)
-    blocks.extend(
-        InputRichBlockParagraph(text=paragraph)
-        for paragraph in text.split("\n\n", 12)
-        if paragraph.strip()
-    )
+    for paragraph in text.split("\n\n", 12):
+        if paragraph.strip():
+            blocks.append(
+                InputRichBlockParagraph(
+                    text=linked_text(paragraph, start, letter.links)
+                )
+            )
+        start += len(paragraph) + 2
     labels = []
     if ref.seen:
         labels.append("✓ Прочитано")
@@ -164,7 +190,7 @@ def render_mail(
         )
     elif labels:
         blocks.append(InputRichBlockFooter(text="  ·  ".join(labels)))
-    rich = InputRichMessage(skip_entity_detection=True, blocks=blocks)
+    rich = InputRichMessage(blocks=blocks)
     if status:
         return rich, None
 

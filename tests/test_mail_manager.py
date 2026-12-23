@@ -1,4 +1,5 @@
 import asyncio
+from email.message import EmailMessage
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -62,6 +63,53 @@ class MailManagerTests(IsolatedAsyncioTestCase):
         self.client.uids_after.assert_awaited_with(12)
         self.assertEqual(self.account.last_uid, 15)
         self.assertEqual(self.bot.send_rich_message.await_count, 2)
+
+    async def test_files_follow_notification(self) -> None:
+        message = EmailMessage()
+        message.set_content("Hello")
+        message.add_related(
+            b"logo",
+            maintype="image",
+            subtype="png",
+            cid="<logo>",
+            disposition="inline",
+            filename="logo.png",
+        )
+        payload = bytes(range(256)) * 300
+        message.add_attachment(
+            payload, maintype="application", subtype="pdf", filename="Отчёт.pdf"
+        )
+        message.add_attachment("Notes", filename="notes.txt")
+        self.account.uid_validity = 5
+        self.client.uids_after.return_value = [1]
+        self.client.fetch_message.return_value = message.as_bytes()
+        self.bot.send_rich_message.return_value.message_id = 123
+        await self.listener.sync(self.client, self.account)
+        self.client.fetch_message.assert_awaited_once_with(1, full=True)
+        self.assertEqual(
+            [call[0] for call in self.bot.method_calls],
+            ["send_rich_message", "send_document", "send_document"],
+        )
+        first, second = self.bot.send_document.await_args_list
+        self.assertEqual(first.args[1].filename, "Отчёт.pdf")
+        self.assertEqual(first.args[1].data, payload)
+        self.assertEqual(second.args[1].filename, "notes.txt")
+        self.assertEqual(second.kwargs["reply_parameters"].message_id, 123)
+        self.assertEqual(self.account.last_uid, 1)
+
+    async def test_oversized_message_does_not_send_partial_file(self) -> None:
+        message = EmailMessage()
+        message.set_content("Hello")
+        message.add_attachment("Notes", filename="notes.txt")
+        self.account.uid_validity = 5
+        self.client.uids_after.return_value = [1]
+        self.client.fetch_message.return_value = message.as_bytes()
+        self.bot.send_rich_message.return_value.message_id = 123
+        with patch("bot.core.mail.listener.MAX_MESSAGE_SIZE", 128):
+            await self.listener.sync(self.client, self.account)
+        self.bot.send_document.assert_not_awaited()
+        self.bot.send_message.assert_awaited_once()
+        self.assertEqual(self.account.last_uid, 1)
 
     async def test_validity_change_skips_old_messages(self) -> None:
         self.account.uid_validity = 4
